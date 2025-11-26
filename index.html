@@ -89,6 +89,18 @@
             pointer-events: none;
             animation: pulse 0.5s infinite alternate;
         }
+        #magnetIndicator {
+            position: absolute;
+            top: 200px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 30px;
+            font-weight: bold;
+            color: #00FFFF;
+            text-shadow: 2px 2px 0 #333;
+            display: none;
+            pointer-events: none;
+        }
         .score-board {
             font-size: 24px;
             font-weight: bold;
@@ -105,6 +117,7 @@
 
     <canvas id="gameCanvas"></canvas>
     <div id="feverIndicator">🔥 FEVER TIME! 🔥</div>
+    <div id="magnetIndicator">🧲 MAGNET ON! 🧲</div>
 
     <div id="startScreen">
         <h1>ピヨ飯 改</h1>
@@ -134,11 +147,17 @@
         const canvas = document.getElementById('gameCanvas');
         const ctx = canvas.getContext('2d');
         const feverText = document.getElementById('feverIndicator');
+        const magnetText = document.getElementById('magnetIndicator');
 
         // ゲーム状態
         let gameState = 'start'; 
         let score = 0;
-        let highScore = localStorage.getItem('piyoHighScore') || 0;
+        let highScore = 0;
+        try {
+            highScore = localStorage.getItem('piyoHighScore') || 0;
+        } catch (e) {
+            console.warn("LocalStorage not available");
+        }
         let chickensGrown = 0;
         let maxHealth = 100;
         let health = 100;
@@ -186,7 +205,8 @@
             grounded: false,
             stunned: false,
             stunTimer: 0,
-            color: '#333'
+            color: '#333',
+            magnetTimer: 0 // ★変更点：磁石タイマー追加
         };
 
         let chicks = [];
@@ -201,6 +221,7 @@
             player.vx = 0;
             player.vy = 0;
             player.stunned = false;
+            player.magnetTimer = 0; // リセット
             
             items = [];
             particles = [];
@@ -254,7 +275,11 @@
             // ★変更点：ハイスコア更新処理
             if (score > highScore) {
                 highScore = score;
-                localStorage.setItem('piyoHighScore', highScore);
+                try {
+                    localStorage.setItem('piyoHighScore', highScore);
+                } catch(e) {
+                    console.warn("Could not save high score");
+                }
             }
             document.getElementById('endHighScore').innerText = highScore;
             document.getElementById('finalScore').innerText = score;
@@ -262,6 +287,7 @@
             document.getElementById('chickenCount').innerText = chickensGrown;
             document.getElementById('gameOverScreen').classList.remove('hidden');
             feverText.style.display = 'none';
+            magnetText.style.display = 'none';
         }
 
         // --- 入力処理 ---
@@ -339,6 +365,16 @@
                 feverText.style.display = 'block';
             } else {
                 feverText.style.display = 'none';
+            }
+
+            // ★変更点：磁石タイマー処理
+            if (player.magnetTimer > 0) {
+                player.magnetTimer--;
+                magnetText.style.display = 'block';
+                // 点滅演出
+                magnetText.style.opacity = (player.magnetTimer < 60 && frameCount % 10 < 5) ? '0.5' : '1';
+            } else {
+                magnetText.style.display = 'none';
             }
 
             // --- プレイヤー物理演算 ---
@@ -445,9 +481,22 @@
             for (let i = items.length - 1; i >= 0; i--) {
                 let it = items[i];
                 
-                // ★変更点：落下スピードを遅くする (GRAVITY係数0.3 -> 0.15)
-                if (it.vy < 6) { // 加速制限
-                    it.vy += GRAVITY * 0.15; 
+                // ★変更点：磁石効果の適用（継続的）
+                let isMagnetTarget = (NORMAL_FOODS.includes(it.type) || it.type === 'onigiri');
+                if (player.magnetTimer > 0 && isMagnetTarget) {
+                    // プレイヤー方向へのベクトル
+                    const dx = player.x - it.x;
+                    const dy = (player.y - 40) - it.y; // 少し上（体）を狙う
+                    const angle = Math.atan2(dy, dx);
+                    const magnetSpeed = 7; // ゆっくりじわっと吸い寄せる (25 -> 7)
+
+                    it.vx = Math.cos(angle) * magnetSpeed;
+                    it.vy = Math.sin(angle) * magnetSpeed;
+                } else {
+                    // 通常重力
+                    if (it.vy < 6) { // 加速制限
+                        it.vy += GRAVITY * 0.15; 
+                    }
                 }
                 
                 it.x += it.vx;
@@ -491,19 +540,9 @@
                         // ★変更点：正八面体（ダイヤ）の効果
                         if (it.type === 'octahedron') {
                             createParticles(it.x, it.y, 20, '#00FFFF');
-                            showFloatText(it.x, it.y, "磁石!!", "#00FFFF");
+                            showFloatText(it.x, it.y, "磁石モード!!", "#00FFFF");
+                            player.magnetTimer = 300; // 5秒間磁石モード
                             items.splice(i, 1);
-
-                            // 画面内の食べ物をすべてプレイヤーに引き寄せる
-                            items.forEach(otherItem => {
-                                if (NORMAL_FOODS.includes(otherItem.type) || otherItem.type === 'onigiri') {
-                                    // プレイヤーに向かうベクトルを計算
-                                    const angle = Math.atan2((player.y - 50) - otherItem.y, player.x - otherItem.x);
-                                    const speed = 25; // かなり速く吸い寄せる
-                                    otherItem.vx = Math.cos(angle) * speed;
-                                    otherItem.vy = Math.sin(angle) * speed;
-                                }
-                            });
                             continue;
                         }
 
@@ -669,11 +708,18 @@
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
                 
+                // 磁石モード中はエフェクト（少し光らせる等）
+                if (player.magnetTimer > 0 && (NORMAL_FOODS.includes(it.type) || it.type === 'onigiri')) {
+                    ctx.shadowColor = '#00FFFF';
+                    ctx.shadowBlur = 15;
+                }
+
                 if (player.grounded && it.y > player.y - 100 && Math.abs(player.x - it.x) < 80) {
                      ctx.globalAlpha = 0.6;
                 }
                 ctx.fillText(it.emoji, 0, 0);
                 ctx.globalAlpha = 1.0;
+                ctx.shadowBlur = 0; // リセット
                 ctx.restore();
             });
 
@@ -704,7 +750,7 @@
             } else if (rand < 0.2) { 
                 type = 'onigiri';
                 emoji = '🍙';
-            } else if (rand < 0.25) { // ★変更点：正八面体（ダイヤ）を追加
+            } else if (rand < 0.25) { 
                 type = 'octahedron';
                 emoji = '💎';
             } else {
