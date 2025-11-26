@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ピヨ飯 改</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #87CEEB; /* 空色 */
+            font-family: 'Comic Sans MS', 'Chalkboard SE', sans-serif;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+        #startScreen, #gameOverScreen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: rgba(255, 255, 255, 0.9);
+            z-index: 10;
+        }
+        h1 {
+            font-size: 42px;
+            margin-bottom: 5px;
+            color: #333;
+            text-align: center;
+            font-weight: bold;
+        }
+        h2 {
+            font-size: 20px;
+            color: #d32f2f;
+            margin-top: 0;
+        }
+        p {
+            font-size: 18px;
+            color: #555;
+            text-align: center;
+            line-height: 1.5;
+        }
+        .instructions {
+            background: #fff;
+            padding: 15px;
+            border-radius: 10px;
+            border: 2px solid #333;
+            margin-bottom: 10px;
+            max-width: 90%;
+        }
+        button {
+            padding: 15px 40px;
+            font-size: 24px;
+            background-color: #ffcc00;
+            border: 4px solid #333;
+            border-radius: 10px;
+            cursor: pointer;
+            font-weight: bold;
+            box-shadow: 4px 4px 0 #333;
+            transition: transform 0.1s;
+        }
+        button:active {
+            transform: translate(2px, 2px);
+            box-shadow: 2px 2px 0 #333;
+        }
+        .hidden {
+            display: none !important;
+        }
+        #feverIndicator {
+            position: absolute;
+            top: 150px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 40px;
+            font-weight: bold;
+            color: #ff0055;
+            text-shadow: 2px 2px 0 #fff;
+            display: none;
+            pointer-events: none;
+            animation: pulse 0.5s infinite alternate;
+        }
+        .score-board {
+            font-size: 24px;
+            font-weight: bold;
+            color: #333;
+            margin: 10px 0;
+        }
+        @keyframes pulse {
+            from { transform: translateX(-50%) scale(1); }
+            to { transform: translateX(-50%) scale(1.2); }
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+    <div id="feverIndicator">🔥 FEVER TIME! 🔥</div>
+
+    <div id="startScreen">
+        <h1>ピヨ飯 改</h1>
+        <div class="score-board">ハイスコア: <span id="startHighScore">0</span></div>
+        <div class="instructions">
+            <p>
+                👈 <b>スワイプ</b> で高速移動！<br>
+                👆 <b>タップ</b> でジャンプ<br>
+                <span style="color:red;">⚠️ 地面にいると食べ物はすり抜けます！</span><br>
+                <b>ジャンプ中</b> に体当たりして打ち返そう！<br>
+                🍙 <b>おにぎり</b> は超回復！<br>
+                💎 <b>ダイヤ</b> で食べ物を吸引！
+            </p>
+        </div>
+        <button onclick="startGame()">ゲームスタート</button>
+    </div>
+
+    <div id="gameOverScreen" class="hidden">
+        <h1>おなかいっぱい...</h1>
+        <div class="score-board">ハイスコア: <span id="endHighScore">0</span></div>
+        <p>今回のスコア: <span id="finalScore">0</span></p>
+        <p>育てたニワトリ: <span id="chickenCount">0</span> 羽</p>
+        <button onclick="resetGame()">もう一回やる</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const feverText = document.getElementById('feverIndicator');
+
+        // ゲーム状態
+        let gameState = 'start'; 
+        let score = 0;
+        let highScore = localStorage.getItem('piyoHighScore') || 0;
+        let chickensGrown = 0;
+        let maxHealth = 100;
+        let health = 100;
+        let frameCount = 0;
+        let feverTimer = 0;
+        const FEVER_DURATION = 300; 
+
+        // ハイスコア表示更新
+        document.getElementById('startHighScore').innerText = highScore;
+
+        // 画面サイズ調整
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // 定数
+        const GRAVITY = 0.6;
+        const GROUND_Y = () => canvas.height - 80;
+        
+        // ★変更点：ヒヨコの位置を下げる
+        const CHICK_ZONE_TOP = 130;    // 元80
+        const CHICK_ZONE_BOTTOM = 260; // 元200
+
+        // アセット
+        const NORMAL_FOODS = ['🍎', '🍖', '🍩', '🥕', '🥖'];
+        const FOOD_SIZE_BASE = 50;
+        const CLOUDS = [
+            {x: 50, y: 80, w: 140, h: 70, speed: 0.3},
+            {x: 300, y: 150, w: 180, h: 90, speed: 0.2},
+            {x: 600, y: 100, w: 120, h: 60, speed: 0.4},
+            {x: 800, y: 200, w: 200, h: 100, speed: 0.25}
+        ];
+
+        // プレイヤー
+        const player = {
+            x: 0,
+            y: 0,
+            vx: 0,
+            vy: 0,
+            width: 40,
+            height: 80,
+            grounded: false,
+            stunned: false,
+            stunTimer: 0,
+            color: '#333'
+        };
+
+        let chicks = [];
+        let items = [];
+        let enemies = [];
+        let particles = [];
+        let floatingTexts = [];
+
+        function init() {
+            player.x = canvas.width / 2;
+            player.y = GROUND_Y();
+            player.vx = 0;
+            player.vy = 0;
+            player.stunned = false;
+            
+            items = [];
+            particles = [];
+            enemies = [];
+            floatingTexts = [];
+            chicks = [];
+
+            // ★変更点：ヒヨコを増やす (5〜7羽)
+            const chickCount = 5 + Math.floor(Math.random() * 3);
+            for(let i=0; i<chickCount; i++) {
+                spawnChick(i);
+            }
+
+            score = 0;
+            chickensGrown = 0;
+            health = 100;
+            frameCount = 0;
+            feverTimer = 0;
+        }
+
+        function spawnChick(index) {
+            const isUpper = index % 2 === 0;
+            const yPos = isUpper ? CHICK_ZONE_TOP : CHICK_ZONE_BOTTOM;
+            chicks.push({
+                x: Math.random() * (canvas.width - 100) + 50,
+                y: yPos,
+                targetX: Math.random() * (canvas.width - 100) + 50,
+                row: isUpper ? 'upper' : 'lower',
+                stage: 0, 
+                emoji: '🐣',
+                scale: 1.0,
+                dy: 0 
+            });
+        }
+
+        function startGame() {
+            document.getElementById('startScreen').classList.add('hidden');
+            document.getElementById('gameOverScreen').classList.add('hidden');
+            init();
+            gameState = 'playing';
+            loop();
+        }
+
+        function resetGame() {
+            startGame();
+        }
+
+        function gameOver() {
+            gameState = 'gameover';
+            
+            // ★変更点：ハイスコア更新処理
+            if (score > highScore) {
+                highScore = score;
+                localStorage.setItem('piyoHighScore', highScore);
+            }
+            document.getElementById('endHighScore').innerText = highScore;
+            document.getElementById('finalScore').innerText = score;
+
+            document.getElementById('chickenCount').innerText = chickensGrown;
+            document.getElementById('gameOverScreen').classList.remove('hidden');
+            feverText.style.display = 'none';
+        }
+
+        // --- 入力処理 ---
+        let touchStartX = 0;
+        
+        canvas.addEventListener('touchstart', (e) => {
+            if (gameState !== 'playing') return;
+            e.preventDefault();
+            const touch = e.touches[0];
+            touchStartX = touch.clientX;
+        }, {passive: false});
+
+        canvas.addEventListener('touchmove', (e) => {
+            if (gameState !== 'playing') return;
+            if (player.stunned) return;
+            e.preventDefault();
+            
+            const touch = e.touches[0];
+            const diffX = touch.clientX - touchStartX;
+
+            // ★変更点：横移動をスムーズかつ高速に
+            if (player.grounded) {
+                player.vx += diffX * 0.25; // 感度アップ (元0.15)
+                
+                // 速度制限緩和
+                if (player.vx > 18) player.vx = 18;
+                if (player.vx < -18) player.vx = -18;
+            } else {
+                // 空中制御
+                player.vx += diffX * 0.08;
+            }
+
+            touchStartX = touch.clientX; // 差分計算用に更新
+        }, {passive: false});
+
+        canvas.addEventListener('touchend', (e) => {
+            if (gameState !== 'playing') return;
+            if (player.stunned) return;
+            e.preventDefault();
+            
+            // ジャンプ操作
+            if (player.grounded) {
+                const touch = e.changedTouches[0];
+                const diffX = touch.clientX - touchStartX;
+                
+                // 縦方向へのジャンプ
+                player.vy = -18;
+                player.grounded = false;
+
+                // 横方向：少し飛ぶように調整
+                let jumpBoost = diffX * 0.3; 
+                if (jumpBoost > 12) jumpBoost = 12;
+                if (jumpBoost < -12) jumpBoost = -12;
+                
+                player.vx += jumpBoost;
+
+                createParticles(player.x, player.y + 40, 5, '#ccc');
+            }
+        }, {passive: false});
+
+
+        function loop() {
+            if (gameState !== 'playing') return;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        function update() {
+            frameCount++;
+
+            if (feverTimer > 0) {
+                feverTimer--;
+                feverText.style.display = 'block';
+            } else {
+                feverText.style.display = 'none';
+            }
+
+            // --- プレイヤー物理演算 ---
+            if (player.stunned) {
+                player.stunTimer--;
+                if (player.stunTimer <= 0) player.stunned = false;
+            }
+
+            player.vy += GRAVITY;
+            player.x += player.vx;
+            player.y += player.vy;
+
+            // 摩擦（地面と空気抵抗）
+            if (player.grounded) {
+                player.vx *= 0.88; // ★変更点：摩擦を減らして滑らかに (元0.85)
+            } else {
+                player.vx *= 0.95; 
+            }
+            // ほぼ止まったら0にする
+            if (Math.abs(player.vx) < 0.1) player.vx = 0;
+
+            // 壁制限
+            if (player.x < 20) {
+                player.x = 20;
+                player.vx *= -0.5;
+            }
+            if (player.x > canvas.width - 20) {
+                player.x = canvas.width - 20;
+                player.vx *= -0.5;
+            }
+
+            // 着地
+            if (player.y > GROUND_Y()) {
+                player.y = GROUND_Y();
+                player.vy = 0;
+                player.grounded = true;
+            }
+
+            // --- ヒヨコ処理 ---
+            chicks.forEach((c) => {
+                if (c.stage >= 3) {
+                     c.y -= 5;
+                     c.x += Math.sin(frameCount * 0.1) * 2;
+                     if (c.y < -100) {
+                         score += 500;
+                         chickensGrown++;
+                         showFloatText(c.x, 100, "すくすくボーナス +500", "#FFD700");
+                         c.stage = 0;
+                         c.emoji = '🐣';
+                         c.y = (c.row === 'upper' ? CHICK_ZONE_TOP : CHICK_ZONE_BOTTOM);
+                         c.scale = 1.0;
+                     }
+                     return;
+                }
+                const dx = c.targetX - c.x;
+                c.x += dx * 0.01;
+                if (Math.abs(dx) < 10 && Math.random() < 0.02) {
+                    c.targetX = Math.random() * (canvas.width - 100) + 50;
+                }
+                if (c.stage === 0) c.emoji = '🐣';
+                if (c.stage === 1) c.emoji = '🐥';
+                if (c.stage === 2) c.emoji = '🐔';
+            });
+
+            // --- スポーン ---
+            let spawnRate = feverTimer > 0 ? 15 : 50; 
+            if (frameCount % spawnRate === 0) spawnItem();
+            if (frameCount % 200 === 0 && Math.random() < 0.7) spawnEnemy();
+
+            // --- アイテム同士の衝突処理 ---
+            for (let i = 0; i < items.length; i++) {
+                for (let j = i + 1; j < items.length; j++) {
+                    let it1 = items[i];
+                    let it2 = items[j];
+                    let dx = it1.x - it2.x;
+                    let dy = it1.y - it2.y;
+                    let dist = Math.hypot(dx, dy);
+                    let minDist = 60;
+
+                    if (dist < minDist) {
+                        let angle = Math.atan2(dy, dx);
+                        let overlap = minDist - dist;
+                        let moveX = (Math.cos(angle) * overlap) * 0.5;
+                        let moveY = (Math.sin(angle) * overlap) * 0.5;
+                        
+                        it1.x += moveX;
+                        it1.y += moveY;
+                        it2.x -= moveX;
+                        it2.y -= moveY;
+
+                        let speed1 = Math.hypot(it1.vx, it1.vy);
+                        let speed2 = Math.hypot(it2.vx, it2.vy);
+                        let avgSpeed = (speed1 + speed2) * 0.5 + 2;
+
+                        it1.vx = Math.cos(angle) * avgSpeed;
+                        it1.vy = Math.sin(angle) * avgSpeed;
+                        it2.vx = -Math.cos(angle) * avgSpeed;
+                        it2.vy = -Math.sin(angle) * avgSpeed;
+                    }
+                }
+            }
+
+            // --- アイテム更新 ---
+            for (let i = items.length - 1; i >= 0; i--) {
+                let it = items[i];
+                
+                // ★変更点：落下スピードを遅くする (GRAVITY係数0.3 -> 0.15)
+                if (it.vy < 6) { // 加速制限
+                    it.vy += GRAVITY * 0.15; 
+                }
+                
+                it.x += it.vx;
+                it.y += it.vy;
+                it.rot += it.rotSpeed;
+
+                // 画面端で跳ね返り
+                if (it.x < 25) {
+                    it.x = 25;
+                    it.vx *= -0.8;
+                }
+                if (it.x > canvas.width - 25) {
+                    it.x = canvas.width - 25;
+                    it.vx *= -0.8;
+                }
+
+                // 画面外削除
+                if (it.y > canvas.height + 50) {
+                    items.splice(i, 1);
+                    continue;
+                }
+
+                // プレイヤーとの当たり判定
+                if (!player.grounded && !player.stunned) {
+                    const distX = Math.abs(player.x - it.x);
+                    const distY = Math.abs((player.y - player.height/2) - it.y);
+                    
+                    if (distX < 50 && distY < 60) {
+                        
+                        if (it.type === 'pepper') {
+                            player.stunned = true;
+                            player.stunTimer = 90;
+                            health -= 10;
+                            createParticles(player.x, player.y, 10, '#FF0000');
+                            showFloatText(player.x, player.y - 60, "しびれた!!", "red");
+                            items.splice(i, 1);
+                            if (health <= 0) gameOver();
+                            continue;
+                        }
+
+                        // ★変更点：正八面体（ダイヤ）の効果
+                        if (it.type === 'octahedron') {
+                            createParticles(it.x, it.y, 20, '#00FFFF');
+                            showFloatText(it.x, it.y, "磁石!!", "#00FFFF");
+                            items.splice(i, 1);
+
+                            // 画面内の食べ物をすべてプレイヤーに引き寄せる
+                            items.forEach(otherItem => {
+                                if (NORMAL_FOODS.includes(otherItem.type) || otherItem.type === 'onigiri') {
+                                    // プレイヤーに向かうベクトルを計算
+                                    const angle = Math.atan2((player.y - 50) - otherItem.y, player.x - otherItem.x);
+                                    const speed = 25; // かなり速く吸い寄せる
+                                    otherItem.vx = Math.cos(angle) * speed;
+                                    otherItem.vy = Math.sin(angle) * speed;
+                                }
+                            });
+                            continue;
+                        }
+
+                        if (it.type === 'onigiri') {
+                            // ★変更点：回復量20 -> 50
+                            health = Math.min(health + 50, maxHealth);
+                            createParticles(it.x, it.y, 15, '#fff');
+                            showFloatText(it.x, it.y, "大回復!", "#00AA00");
+                            if (Math.random() < 0.2) {
+                                feverTimer = FEVER_DURATION;
+                                showFloatText(canvas.width/2, canvas.height/2, "FEVER START!", "#FF0055");
+                            }
+                            items.splice(i, 1);
+                            continue;
+                        }
+
+                        if (NORMAL_FOODS.includes(it.type)) {
+                            if (it.vy > 0) { // 落ちてくるときだけ
+                                // 打ち返し
+                                it.vy = -13 - Math.random() * 4; 
+                                it.vx = (Math.random() - 0.5) * 8 + (player.vx * 0.3);
+                                
+                                health -= 2; 
+                                createParticles(it.x, it.y, 5, '#orange');
+                                 if (health <= 0) {
+                                     health = 0;
+                                     gameOver();
+                                 }
+                            }
+                        }
+                    }
+                }
+
+                // ヒヨコとの当たり判定（打ち上げられた食べ物のみ）
+                if (it.vy < 0 && NORMAL_FOODS.includes(it.type)) {
+                    for (let c of chicks) {
+                        if (c.stage >= 3) continue;
+                        const cDist = Math.hypot(c.x - it.x, c.y - it.y);
+                        if (cDist < 80) {
+                            score += 100;
+                            items.splice(i, 1);
+                            createParticles(c.x, c.y, 10, '#FFFF00');
+                            showFloatText(c.x, c.y - 40, "うまーい", "#333");
+                            c.stage++;
+                            c.scale = 1.5; 
+                            setTimeout(() => c.scale = 1.0, 200);
+                            if (c.stage >= 3) {
+                                c.emoji = '🐓';
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // --- 敵更新 ---
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                let e = enemies[i];
+                e.life--;
+                
+                if (e.type === 'bee') {
+                    e.x += e.vx;
+                    e.y = e.baseY + Math.sin(frameCount * 0.1) * 40;
+                } else if (e.type === 'dog') {
+                    e.x += e.vx;
+                    if (e.y >= GROUND_Y()) e.vy = -8;
+                    e.vy += GRAVITY;
+                    e.y += e.vy;
+                    if (e.y > GROUND_Y()) e.y = GROUND_Y();
+                }
+
+                if (e.x < -100 || e.x > canvas.width + 100) {
+                    enemies.splice(i, 1);
+                    continue;
+                }
+
+                if (!player.stunned) {
+                    const ex = e.type === 'dog' ? e.x : e.x;
+                    const ey = e.type === 'dog' ? e.y - 20 : e.y;
+                    const dist = Math.hypot(player.x - ex, (player.y - 40) - ey);
+                    
+                    if (dist < 50) {
+                        health -= 15;
+                        player.stunned = true;
+                        player.stunTimer = 30;
+                        player.vx = e.vx > 0 ? 10 : -10;
+                        createParticles(player.x, player.y, 10, '#880000');
+                        showFloatText(player.x, player.y - 50, "痛ッ!!", "red");
+                        enemies.splice(i, 1);
+                        if (health <= 0) {
+                            health = 0;
+                            gameOver();
+                        }
+                    }
+                }
+            }
+
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life--;
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+
+            CLOUDS.forEach(c => {
+                c.x += c.speed;
+                if (c.x > canvas.width + 150) c.x = -200;
+            });
+
+            for (let i = floatingTexts.length - 1; i >= 0; i--) {
+                let t = floatingTexts[i];
+                t.y -= 1;
+                t.life--;
+                if (t.life <= 0) floatingTexts.splice(i, 1);
+            }
+        }
+
+        function draw() {
+            drawClouds();
+            ctx.fillStyle = '#8BC34A'; 
+            ctx.fillRect(0, GROUND_Y(), canvas.width, canvas.height - GROUND_Y());
+            ctx.strokeStyle = '#558B2F';
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.moveTo(0, GROUND_Y());
+            ctx.lineTo(canvas.width, GROUND_Y());
+            ctx.stroke();
+
+            chicks.forEach(c => {
+                ctx.save();
+                ctx.translate(c.x, c.y);
+                if (c.scale !== 1.0) ctx.scale(c.scale, c.scale);
+                let size = 60;
+                if (c.stage === 0) size = 50;
+                if (c.stage === 1) size = 70;
+                if (c.stage === 2) size = 80;
+                if (c.stage >= 3) size = 90;
+                ctx.font = size + 'px serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(c.emoji, 0, 0);
+                ctx.restore();
+            });
+
+            enemies.forEach(e => {
+                ctx.save();
+                ctx.translate(e.x, e.y);
+                if (e.vx > 0) ctx.scale(-1, 1);
+                ctx.font = '60px serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(e.emoji, 0, 0);
+                ctx.restore();
+            });
+
+            drawPlayer();
+
+            items.forEach(it => {
+                ctx.save();
+                ctx.translate(it.x, it.y);
+                ctx.rotate(it.rot);
+                ctx.font = (it.type === 'onigiri' || it.type === 'octahedron' ? 60 : FOOD_SIZE_BASE) + 'px serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                
+                if (player.grounded && it.y > player.y - 100 && Math.abs(player.x - it.x) < 80) {
+                     ctx.globalAlpha = 0.6;
+                }
+                ctx.fillText(it.emoji, 0, 0);
+                ctx.globalAlpha = 1.0;
+                ctx.restore();
+            });
+
+            particles.forEach(p => {
+                ctx.fillStyle = p.color;
+                ctx.fillRect(p.x, p.y, p.size, p.size);
+            });
+
+            floatingTexts.forEach(t => {
+                ctx.font = 'bold 24px sans-serif';
+                ctx.fillStyle = t.color;
+                ctx.strokeStyle = 'white';
+                ctx.lineWidth = 3;
+                ctx.strokeText(t.text, t.x, t.y);
+                ctx.fillText(t.text, t.x, t.y);
+            });
+
+            drawUI();
+        }
+
+        function spawnItem() {
+            const rand = Math.random();
+            let type, emoji;
+            
+            if (rand < 0.1) { 
+                type = 'pepper';
+                emoji = '🌶️';
+            } else if (rand < 0.2) { 
+                type = 'onigiri';
+                emoji = '🍙';
+            } else if (rand < 0.25) { // ★変更点：正八面体（ダイヤ）を追加
+                type = 'octahedron';
+                emoji = '💎';
+            } else {
+                type = NORMAL_FOODS[Math.floor(Math.random() * NORMAL_FOODS.length)];
+                emoji = type; 
+            }
+
+            items.push({
+                x: Math.random() * (canvas.width - 60) + 30,
+                y: -60,
+                vx: 0,
+                vy: 0,
+                rot: 0,
+                rotSpeed: (Math.random() - 0.5) * 0.1,
+                type: type,
+                emoji: emoji
+            });
+        }
+
+        function spawnEnemy() {
+            const isLeft = Math.random() > 0.5;
+            const startX = isLeft ? -50 : canvas.width + 50;
+            const speed = isLeft ? (Math.random() * 2 + 3) : -(Math.random() * 2 + 3);
+            
+            if (Math.random() > 0.5) {
+                enemies.push({
+                    type: 'dog',
+                    emoji: '🐕',
+                    x: startX,
+                    y: GROUND_Y(),
+                    baseY: GROUND_Y(),
+                    vx: speed * 1.5,
+                    vy: 0,
+                    life: 600
+                });
+            } else {
+                const beeY = GROUND_Y() - 130;
+                enemies.push({
+                    type: 'bee',
+                    emoji: '🐝',
+                    x: startX,
+                    y: beeY,
+                    baseY: beeY + (Math.random() * 40),
+                    vx: speed,
+                    vy: 0,
+                    life: 600
+                });
+            }
+        }
+
+        function drawPlayer() {
+            const x = player.x;
+            const y = player.y;
+            
+            ctx.strokeStyle = player.color;
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+
+            if (player.stunned) {
+                ctx.strokeStyle = (Math.floor(frameCount / 4) % 2 === 0) ? '#FFFF00' : '#333';
+                if (Math.random() < 0.3) ctx.translate((Math.random()-0.5)*4, 0); 
+            }
+
+            // 体
+            ctx.beginPath();
+            ctx.moveTo(x, y); 
+            ctx.lineTo(x, y - 50); 
+            ctx.stroke();
+
+            // 足
+            ctx.beginPath();
+            if (player.grounded) {
+                 // 立ち
+                ctx.moveTo(x, y);
+                ctx.lineTo(x - 10, y + 20);
+                ctx.moveTo(x, y);
+                ctx.lineTo(x + 10, y + 20);
+            } else {
+                // ジャンプ
+                ctx.moveTo(x, y);
+                ctx.lineTo(x - 15, y + 10);
+                ctx.moveTo(x, y);
+                ctx.lineTo(x + 15, y + 20);
+            }
+            ctx.stroke();
+
+            // 手
+            ctx.beginPath();
+            if (player.stunned) {
+                ctx.moveTo(x, y - 35);
+                ctx.lineTo(x - 15, y - 10);
+                ctx.moveTo(x, y - 35);
+                ctx.lineTo(x + 15, y - 10);
+            } else {
+                ctx.moveTo(x, y - 35);
+                ctx.lineTo(x - 20, y - 20);
+                ctx.moveTo(x, y - 35);
+                ctx.lineTo(x + 20, y - 50); 
+            }
+            ctx.stroke();
+
+            // 頭
+            ctx.beginPath();
+            ctx.arc(x, y - 60, 15, 0, Math.PI * 2);
+            ctx.fillStyle = player.stunned ? '#E0E0E0' : '#FFF';
+            ctx.fill();
+            ctx.stroke();
+            
+            if (player.stunned) ctx.setTransform(1,0,0,1,0,0);
+        }
+
+        function drawClouds() {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+            CLOUDS.forEach(c => {
+                ctx.beginPath();
+                ctx.ellipse(c.x, c.y, c.w, c.h, 0, 0, Math.PI * 2);
+                ctx.fill();
+            });
+        }
+
+        function drawUI() {
+            ctx.fillStyle = '#333';
+            ctx.font = 'bold 30px sans-serif';
+            ctx.textAlign = 'right';
+            ctx.fillText("Score: " + score, canvas.width - 20, 50);
+
+            const barX = 60;
+            const barY = 30;
+            const barW = 200;
+            const barH = 20;
+
+            ctx.font = '30px serif';
+            ctx.textAlign = 'left';
+            ctx.fillText('💪', 10, 50);
+
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(barX, barY, barW, barH);
+            
+            const currentBarW = (health / maxHealth) * barW;
+            if (health > 50) ctx.fillStyle = '#4CAF50';
+            else if (health > 20) ctx.fillStyle = '#FFC107';
+            else ctx.fillStyle = '#F44336';
+            
+            ctx.fillRect(barX, barY, currentBarW, barH);
+            ctx.strokeStyle = '#333';
+            ctx.strokeRect(barX, barY, barW, barH);
+        }
+
+        function createParticles(x, y, count, color) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 10,
+                    vy: (Math.random() - 0.5) * 10,
+                    life: 30,
+                    color: color,
+                    size: Math.random() * 5 + 2
+                });
+            }
+        }
+        
+        function showFloatText(x, y, text, color) {
+            floatingTexts.push({
+                x: x, y: y,
+                text: text,
+                color: color,
+                life: 60
+            });
+        }
+    </script>
+</body>
+</html>
